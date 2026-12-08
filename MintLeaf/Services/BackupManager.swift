@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import OSLog
 
 // MARK: - Backup File Format
 //
@@ -162,24 +163,29 @@ enum BackupManager {
         var categories = 0
     }
 
+    // MARK: Logger
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "MintLeaf",
+        category: "BackupManager"
+    )
+    
     // MARK: Export
-
     @MainActor
     static func export(context: ModelContext) throws -> Data {
-        func fetch<T: PersistentModel>(_ type: T.Type) -> [T] {
-            (try? context.fetch(FetchDescriptor<T>())) ?? []
+        func fetch<T: PersistentModel>(_ type: T.Type) throws -> [T] {
+            try context.fetch(FetchDescriptor<T>())
         }
 
-        let accounts = fetch(Account.self)
-        let categories = fetch(Category.self)
-        let transactions = fetch(Transaction.self)
-        let budgets = fetch(Budget.self)
-        let budgetItems = fetch(BudgetItem.self)
-        let scheduled = fetch(ScheduledTransaction.self)
-        let rules = fetch(CategoryRule.self)
-        let aliases = fetch(MerchantAlias.self)
-        let goals = fetch(Goal.self)
-        let tags = fetch(Tag.self)
+        let accounts = try fetch(Account.self)
+        let categories = try fetch(Category.self)
+        let transactions = try fetch(Transaction.self)
+        let budgets = try fetch(Budget.self)
+        let budgetItems = try fetch(BudgetItem.self)
+        let scheduled = try fetch(ScheduledTransaction.self)
+        let rules = try fetch(CategoryRule.self)
+        let aliases = try fetch(MerchantAlias.self)
+        let goals = try fetch(Goal.self)
+        let tags = try fetch(Tag.self)
 
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
 
@@ -257,172 +263,176 @@ enum BackupManager {
         decoder.dateDecodingStrategy = .iso8601
         let backup = try decoder.decode(MintLeafBackup.self, from: data)
 
-        // 1. Wipe everything currently in the store.
-        try wipeAll(context: context)
+        do { // 1. Wipe everything currently in the store.
+            try wipeAll(context: context)
 
-        // 2. Create all objects without relationships, keyed by UUID.
-        var accountsByID: [UUID: Account] = [:]
-        var categoriesByID: [UUID: Category] = [:]
-        var transactionsByID: [UUID: Transaction] = [:]
-        var budgetsByID: [UUID: Budget] = [:]
-        var scheduledByID: [UUID: ScheduledTransaction] = [:]
-        var tagsByID: [UUID: Tag] = [:]
+            // 2. Create all objects without relationships, keyed by UUID.
+            var accountsByID: [UUID: Account] = [:]
+            var categoriesByID: [UUID: Category] = [:]
+            var transactionsByID: [UUID: Transaction] = [:]
+            var budgetsByID: [UUID: Budget] = [:]
+            var scheduledByID: [UUID: ScheduledTransaction] = [:]
+            var tagsByID: [UUID: Tag] = [:]
 
-        for dto in backup.accounts {
-            let a = Account(name: dto.name,
-                            type: AccountType(rawValue: dto.type) ?? .other,
-                            currency: dto.currency,
-                            initialBalance: dto.initialBalance,
-                            icon: dto.icon,
-                            colorHex: dto.colorHex,
-                            sortOrder: dto.sortOrder)
-            a.id = dto.id
-            a.isArchived = dto.isArchived
-            a.createdAt = dto.createdAt
-            a.cachedBalance = dto.cachedBalance
-            a.statementDay = dto.statementDay
-            a.paymentDueOffsetDays = dto.paymentDueOffsetDays
-            a.paymentDueDay = dto.paymentDueDay
-            a.paymentSourceAccountID = dto.paymentSourceAccountID
-            a.overdraftLimit = dto.overdraftLimit
-            a.overdraftEAR = dto.overdraftEAR
-            a.unarrangedOverdraftFee = dto.unarrangedOverdraftFee
-            a.purchaseAPR = dto.purchaseAPR
-            context.insert(a)
-            accountsByID[dto.id] = a
-        }
-
-        for dto in backup.categories {
-            let c = Category(name: dto.name, icon: dto.icon, colorHex: dto.colorHex,
-                             isIncome: dto.isIncome, sortOrder: dto.sortOrder)
-            c.id = dto.id
-            context.insert(c)
-            categoriesByID[dto.id] = c
-        }
-
-        for dto in backup.tags {
-            let t = Tag(name: dto.name, colorHex: dto.colorHex, sortOrder: dto.sortOrder)
-            t.id = dto.id
-            context.insert(t)
-            tagsByID[dto.id] = t
-        }
-
-        for dto in backup.budgets {
-            let b = Budget(name: dto.name,
-                           period: BudgetPeriod(rawValue: dto.period) ?? .monthly,
-                           startDate: dto.startDate)
-            b.id = dto.id
-            b.createdAt = dto.createdAt
-            context.insert(b)
-            budgetsByID[dto.id] = b
-        }
-
-        for dto in backup.scheduled {
-            let s = ScheduledTransaction(amount: dto.amount, title: dto.title,
-                                         frequency: RecurrenceFrequency(rawValue: dto.frequency) ?? .monthly,
-                                         nextDate: dto.nextDate,
-                                         isSubscription: dto.isSubscription,
-                                         currency: dto.currency)
-            s.id = dto.id
-            s.notes = dto.notes
-            s.endDate = dto.endDate
-            s.isActive = dto.isActive
-            context.insert(s)
-            scheduledByID[dto.id] = s
-        }
-
-        for dto in backup.transactions {
-            let t = Transaction(amount: dto.amount, title: dto.title, date: dto.date, notes: dto.notes)
-            t.id = dto.id
-            t.isReconciled = dto.isReconciled
-            t.checkNumber = dto.checkNumber
-            t.location = dto.location
-            t.transferPairID = dto.transferPairID
-            context.insert(t)
-            transactionsByID[dto.id] = t
-        }
-
-        // 3. Wire relationships.
-        for dto in backup.categories {
-            if let pid = dto.parentCategoryID {
-                categoriesByID[dto.id]?.parentCategory = categoriesByID[pid]
+            for dto in backup.accounts {
+                let a = Account(name: dto.name,
+                                type: AccountType(rawValue: dto.type) ?? .other,
+                                currency: dto.currency,
+                                initialBalance: dto.initialBalance,
+                                icon: dto.icon,
+                                colorHex: dto.colorHex,
+                                sortOrder: dto.sortOrder)
+                a.id = dto.id
+                a.isArchived = dto.isArchived
+                a.createdAt = dto.createdAt
+                a.cachedBalance = dto.cachedBalance
+                a.statementDay = dto.statementDay
+                a.paymentDueOffsetDays = dto.paymentDueOffsetDays
+                a.paymentDueDay = dto.paymentDueDay
+                a.paymentSourceAccountID = dto.paymentSourceAccountID
+                a.overdraftLimit = dto.overdraftLimit
+                a.overdraftEAR = dto.overdraftEAR
+                a.unarrangedOverdraftFee = dto.unarrangedOverdraftFee
+                a.purchaseAPR = dto.purchaseAPR
+                context.insert(a)
+                accountsByID[dto.id] = a
             }
-        }
 
-        for dto in backup.transactions {
-            guard let t = transactionsByID[dto.id] else { continue }
-            if let aid = dto.accountID { t.account = accountsByID[aid] }
-            if let cid = dto.categoryID { t.category = categoriesByID[cid] }
-            if let did = dto.transferDestinationID { t.transferDestination = accountsByID[did] }
-            if let sid = dto.scheduledSourceID { t.scheduledSource = scheduledByID[sid] }
-            t.tags = dto.tagIDs.compactMap { tagsByID[$0] }
-        }
+            for dto in backup.categories {
+                let c = Category(name: dto.name, icon: dto.icon, colorHex: dto.colorHex,
+                                 isIncome: dto.isIncome, sortOrder: dto.sortOrder)
+                c.id = dto.id
+                context.insert(c)
+                categoriesByID[dto.id] = c
+            }
 
-        for dto in backup.budgetItems {
-            let item = BudgetItem(amount: dto.amount)
-            item.id = dto.id
-            if let cid = dto.categoryID { item.category = categoriesByID[cid] }
-            if let bid = dto.budgetID { item.budget = budgetsByID[bid] }
-            context.insert(item)
-        }
+            for dto in backup.tags {
+                let t = Tag(name: dto.name, colorHex: dto.colorHex, sortOrder: dto.sortOrder)
+                t.id = dto.id
+                context.insert(t)
+                tagsByID[dto.id] = t
+            }
 
-        for dto in backup.scheduled {
-            guard let s = scheduledByID[dto.id] else { continue }
-            if let aid = dto.accountID { s.account = accountsByID[aid] }
-            if let cid = dto.categoryID { s.category = categoriesByID[cid] }
-        }
+            for dto in backup.budgets {
+                let b = Budget(name: dto.name,
+                               period: BudgetPeriod(rawValue: dto.period) ?? .monthly,
+                               startDate: dto.startDate)
+                b.id = dto.id
+                b.createdAt = dto.createdAt
+                context.insert(b)
+                budgetsByID[dto.id] = b
+            }
 
-        for dto in backup.rules {
-            let r = CategoryRule(pattern: dto.pattern,
-                                 matchType: RuleMatchType(rawValue: dto.matchType) ?? .contains,
-                                 sortOrder: dto.sortOrder)
-            r.id = dto.id
-            r.isEnabled = dto.isEnabled
-            r.createdAt = dto.createdAt
-            if let cid = dto.categoryID { r.category = categoriesByID[cid] }
-            context.insert(r)
-        }
+            for dto in backup.scheduled {
+                let s = ScheduledTransaction(amount: dto.amount, title: dto.title,
+                                             frequency: RecurrenceFrequency(rawValue: dto.frequency) ?? .monthly,
+                                             nextDate: dto.nextDate,
+                                             isSubscription: dto.isSubscription,
+                                             currency: dto.currency)
+                s.id = dto.id
+                s.notes = dto.notes
+                s.endDate = dto.endDate
+                s.isActive = dto.isActive
+                context.insert(s)
+                scheduledByID[dto.id] = s
+            }
 
-        for dto in backup.aliases {
-            let m = MerchantAlias(rawPattern: dto.rawPattern, cleanName: dto.cleanName,
-                                  matchType: RuleMatchType(rawValue: dto.matchType) ?? .contains)
-            m.id = dto.id
-            m.isEnabled = dto.isEnabled
-            context.insert(m)
-        }
+            for dto in backup.transactions {
+                let t = Transaction(amount: dto.amount, title: dto.title, date: dto.date, notes: dto.notes)
+                t.id = dto.id
+                t.isReconciled = dto.isReconciled
+                t.checkNumber = dto.checkNumber
+                t.location = dto.location
+                t.transferPairID = dto.transferPairID
+                context.insert(t)
+                transactionsByID[dto.id] = t
+            }
 
-        for dto in backup.goals {
-            let g = Goal(name: dto.name, icon: dto.icon, colorHex: dto.colorHex,
-                         targetAmount: dto.targetAmount, savedAmount: dto.savedAmount,
-                         targetDate: dto.targetDate, notes: dto.notes,
-                         isWishlistItem: dto.isWishlistItem, linkURL: dto.linkURL,
-                         imageURL: dto.imageURL, sortOrder: dto.sortOrder)
-            g.id = dto.id
-            g.isPurchased = dto.isPurchased
-            g.createdDate = dto.createdDate
-            if let aid = dto.accountID { g.account = accountsByID[aid] }
-            context.insert(g)
-        }
+            // 3. Wire relationships.
+            for dto in backup.categories {
+                if let pid = dto.parentCategoryID {
+                    categoriesByID[dto.id]?.parentCategory = categoriesByID[pid]
+                }
+            }
 
-        try context.save()
+            for dto in backup.transactions {
+                guard let t = transactionsByID[dto.id] else { continue }
+                if let aid = dto.accountID { t.account = accountsByID[aid] }
+                if let cid = dto.categoryID { t.category = categoriesByID[cid] }
+                if let did = dto.transferDestinationID { t.transferDestination = accountsByID[did] }
+                if let sid = dto.scheduledSourceID { t.scheduledSource = scheduledByID[sid] }
+                t.tags = dto.tagIDs.compactMap { tagsByID[$0] }
+            }
 
-        // Recalculate cached balances from restored transactions to be safe.
-        for account in accountsByID.values {
-            account.recalculateBalance()
-        }
-        try context.save()
+            for dto in backup.budgetItems {
+                let item = BudgetItem(amount: dto.amount)
+                item.id = dto.id
+                if let cid = dto.categoryID { item.category = categoriesByID[cid] }
+                if let bid = dto.budgetID { item.budget = budgetsByID[bid] }
+                context.insert(item)
+            }
 
-        var summary = Summary()
-        summary.accounts = backup.accounts.count
-        summary.transactions = backup.transactions.count
-        summary.budgets = backup.budgets.count
-        summary.scheduled = backup.scheduled.count
-        summary.rules = backup.rules.count
-        summary.aliases = backup.aliases.count
-        summary.goals = backup.goals.count
-        summary.tags = backup.tags.count
-        summary.categories = backup.categories.count
-        return summary
+            for dto in backup.scheduled {
+                guard let s = scheduledByID[dto.id] else { continue }
+                if let aid = dto.accountID { s.account = accountsByID[aid] }
+                if let cid = dto.categoryID { s.category = categoriesByID[cid] }
+            }
+
+            for dto in backup.rules {
+                let r = CategoryRule(pattern: dto.pattern,
+                                     matchType: RuleMatchType(rawValue: dto.matchType) ?? .contains,
+                                     sortOrder: dto.sortOrder)
+                r.id = dto.id
+                r.isEnabled = dto.isEnabled
+                r.createdAt = dto.createdAt
+                if let cid = dto.categoryID { r.category = categoriesByID[cid] }
+                context.insert(r)
+            }
+
+            for dto in backup.aliases {
+                let m = MerchantAlias(rawPattern: dto.rawPattern, cleanName: dto.cleanName,
+                                      matchType: RuleMatchType(rawValue: dto.matchType) ?? .contains)
+                m.id = dto.id
+                m.isEnabled = dto.isEnabled
+                context.insert(m)
+            }
+
+            for dto in backup.goals {
+                let g = Goal(name: dto.name, icon: dto.icon, colorHex: dto.colorHex,
+                             targetAmount: dto.targetAmount, savedAmount: dto.savedAmount,
+                             targetDate: dto.targetDate, notes: dto.notes,
+                             isWishlistItem: dto.isWishlistItem, linkURL: dto.linkURL,
+                             imageURL: dto.imageURL, sortOrder: dto.sortOrder)
+                g.id = dto.id
+                g.isPurchased = dto.isPurchased
+                g.createdDate = dto.createdDate
+                if let aid = dto.accountID { g.account = accountsByID[aid] }
+                context.insert(g)
+            }
+
+            try context.save()
+
+            // Recalculate cached balances from restored transactions to be safe.
+            for account in accountsByID.values {
+                account.recalculateBalance()
+            }
+            try context.save()
+
+            var summary = Summary()
+            summary.accounts = backup.accounts.count
+            summary.transactions = backup.transactions.count
+            summary.budgets = backup.budgets.count
+            summary.scheduled = backup.scheduled.count
+            summary.rules = backup.rules.count
+            summary.aliases = backup.aliases.count
+            summary.goals = backup.goals.count
+            summary.tags = backup.tags.count
+            summary.categories = backup.categories.count
+            return summary
+        } catch {
+                context.rollback()
+                throw error
+            }
     }
 
     // MARK: - Automatic Backups
@@ -443,25 +453,55 @@ enum BackupManager {
     /// Writes a timestamped backup at most once per day, then prunes to the newest `keepLast`.
     /// Safe to call on every launch — it throttles and silently no-ops on failure.
     @MainActor
-    static func performAutomaticBackup(context: ModelContext, keepLast: Int = 10) {
+    static func performAutomaticBackup(
+        context: ModelContext,
+        keepLast: Int = 10
+    ) {
         // Throttle to once per calendar day.
-        if let last = lastAutomaticBackupDate, Calendar.current.isDateInToday(last) { return }
+        if let last = lastAutomaticBackupDate,
+           Calendar.current.isDateInToday(last) {
+            return
+        }
 
-        // Don't back up an empty store (e.g. fresh install before seeding).
-        let accountCount = (try? context.fetchCount(FetchDescriptor<Account>())) ?? 0
-        let txnCount = (try? context.fetchCount(FetchDescriptor<Transaction>())) ?? 0
-        guard accountCount > 0 || txnCount > 0 else { return }
-
-        guard let dir = backupsDirectory() else { return }
         do {
+            let accountCount = try context.fetchCount(
+                FetchDescriptor<Account>()
+            )
+
+            let txnCount = try context.fetchCount(
+                FetchDescriptor<Transaction>()
+            )
+
+            // Don't back up a legitimately empty store.
+            guard accountCount > 0 || txnCount > 0 else {
+                return
+            }
+
+            guard let dir = backupsDirectory() else {
+                logger.error("Backup directory unavailable.")
+                return
+            }
+
             let data = try export(context: context)
             let stamp = Self.fileTimestamp()
-            let url = dir.appendingPathComponent("MintLeaf-AutoBackup-\(stamp).json")
+
+            let url = dir.appendingPathComponent(
+                "MintLeaf-AutoBackup-\(stamp).json"
+            )
+
             try data.write(to: url, options: .atomic)
-            UserDefaults.standard.set(Date(), forKey: "lastAutoBackupDate")
+
+            UserDefaults.standard.set(
+                Date(),
+                forKey: "lastAutoBackupDate"
+            )
+
             pruneBackups(in: dir, keepLast: keepLast)
-        } catch {
-            // Backups are best-effort — never disrupt launch.
+
+        } catch { // Backups are best-effort — never disrupt launch.
+            logger.error(
+                "Automatic backup failed: \(error.localizedDescription, privacy: .private)"
+            )
         }
     }
 
@@ -499,21 +539,24 @@ enum BackupManager {
 
     @MainActor
     private static func wipeAll(context: ModelContext) throws {
-        func deleteAll<T: PersistentModel>(_ type: T.Type) {
-            let items = (try? context.fetch(FetchDescriptor<T>())) ?? []
-            for item in items { context.delete(item) }
+        func deleteAll<T: PersistentModel>(_ type: T.Type) throws {
+            let items = try context.fetch(FetchDescriptor<T>())
+
+            for item in items {
+                context.delete(item)
+            }
         }
+
         // Order: dependents first to keep things tidy.
-        deleteAll(Transaction.self)
-        deleteAll(BudgetItem.self)
-        deleteAll(Budget.self)
-        deleteAll(ScheduledTransaction.self)
-        deleteAll(CategoryRule.self)
-        deleteAll(MerchantAlias.self)
-        deleteAll(Goal.self)
-        deleteAll(Tag.self)
-        deleteAll(Category.self)
-        deleteAll(Account.self)
-        try context.save()
+        try deleteAll(Transaction.self)
+        try deleteAll(BudgetItem.self)
+        try deleteAll(Budget.self)
+        try deleteAll(ScheduledTransaction.self)
+        try deleteAll(CategoryRule.self)
+        try deleteAll(MerchantAlias.self)
+        try deleteAll(Goal.self)
+        try deleteAll(Tag.self)
+        try deleteAll(Category.self)
+        try deleteAll(Account.self)
     }
 }
