@@ -39,14 +39,14 @@ final class PDFStatementParser {
         }
 
         // Extract the statement year BEFORE parsing so parseDate can use it
-        statementYear = extractStatementYear(from: fullText)
+        let statementYear = extractStatementYear(from: fullText)
 
         // Strategy A: position-aware extraction (reconstructs table columns)
-        var transactions = parseWithPositions(document: document)
+        var transactions = parseWithPositions(document: document, statementYear: statementYear)
 
         // Strategy B: concatenated-date splitting (HSBC-style where all txns run together)
         if transactions.count < 2 {
-            transactions = parseConcatenatedDates(fullText)
+            transactions = parseConcatenatedDates(fullText, statementYear: statementYear)
         }
 
         // Strategy C: line-by-line fallbacks
@@ -54,7 +54,7 @@ final class PDFStatementParser {
             let lines = fullText.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
-            transactions = parseLineByLine(lines)
+            transactions = parseLineByLine(lines, statementYear: statementYear)
         }
 
         let bankName = detectBank(from: fullText)
@@ -134,7 +134,7 @@ final class PDFStatementParser {
         let pageIndex: Int
     }
 
-    private static func parseWithPositions(document: PDFDocument) -> [ParsedTransaction] {
+    private static func parseWithPositions(document: PDFDocument, statementYear: Int?) -> [ParsedTransaction] {
         var allWords: [WordBox] = []
 
         for pageIdx in 0..<document.pageCount {
@@ -196,7 +196,7 @@ final class PDFStatementParser {
             guard desc.count >= 2 else { continue }
 
             transactions.append(ParsedTransaction(
-                date: parseDate(dateStr),
+                date: parseDate(dateStr, statementYear: statementYear),
                 title: desc,
                 amount: parseAmountStr(amountStr),
                 balance: nil,
@@ -291,19 +291,19 @@ final class PDFStatementParser {
 
     // MARK: - Strategy B: Concatenated dates (HSBC-style)
 
-    private static func parseConcatenatedDates(_ text: String) -> [ParsedTransaction] {
+    private static func parseConcatenatedDates(_ text: String, statementYear: Int?) -> [ParsedTransaction] {
         let shortDatePattern = #"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{2,4}"#
         let numericDatePattern = #"\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}"#
 
         // Try text-month dates first, then numeric
         for datePattern in [shortDatePattern, numericDatePattern] {
-            let result = extractConcatenated(text, datePattern: datePattern)
+            let result = extractConcatenated(text, datePattern: datePattern, statementYear: statementYear)
             if result.count >= 2 { return result }
         }
         return []
     }
 
-    private static func extractConcatenated(_ text: String, datePattern: String) -> [ParsedTransaction] {
+    private static func extractConcatenated(_ text: String, datePattern: String, statementYear: Int?) -> [ParsedTransaction] {
         guard let dateRegex = try? NSRegularExpression(pattern: datePattern, options: .caseInsensitive) else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         let dateMatches = dateRegex.matches(in: text, range: range)
@@ -460,7 +460,7 @@ final class PDFStatementParser {
             if let amt = amount {
                 let signedAmount = isCredit ? amt : -amt
                 transactions.append(ParsedTransaction(
-                    date: parseDate(entry.date),
+                    date: parseDate(entry.date, statementYear: statementYear),
                     title: cleanTitle(cleanDesc),
                     amount: signedAmount,
                     balance: nil,
@@ -474,7 +474,7 @@ final class PDFStatementParser {
 
     // MARK: - Strategy C: Line-by-line
 
-    private static func parseLineByLine(_ lines: [String]) -> [ParsedTransaction] {
+    private static func parseLineByLine(_ lines: [String], statementYear: Int?) -> [ParsedTransaction] {
         var transactions: [ParsedTransaction] = []
 
         // Pass 1: lines with both date and amount
@@ -494,7 +494,7 @@ final class PDFStatementParser {
             guard title.count >= 2 else { continue }
 
             transactions.append(ParsedTransaction(
-                date: parseDate(dateMatch.text),
+                date: parseDate(dateMatch.text, statementYear: statementYear),
                 title: title,
                 amount: parseAmountStr(amounts.last!.text),
                 balance: amounts.count > 1 ? parseAmountStr(amounts.first!.text) : nil,
@@ -528,7 +528,7 @@ final class PDFStatementParser {
                     let title = cleanTitle(desc)
                     if title.count >= 2 {
                         transactions.append(ParsedTransaction(
-                            date: parseDate(dateMatch.text),
+                            date: parseDate(dateMatch.text, statementYear: statementYear),
                             title: title,
                             amount: parseAmountStr(amounts.last!.text),
                             balance: nil,
@@ -564,7 +564,7 @@ final class PDFStatementParser {
             guard title.count >= 3 else { continue }
 
             transactions.append(ParsedTransaction(
-                date: dateMatch.flatMap { parseDate($0.text) },
+                date: dateMatch.flatMap { parseDate($0.text, statementYear: statementYear) },
                 title: title,
                 amount: parseAmountStr(amounts.last!.text),
                 balance: nil,
@@ -652,10 +652,7 @@ final class PDFStatementParser {
         return amount
     }
 
-    /// Year hint extracted from the statement text (e.g. "Statement Date: 15 May 2026")
-    nonisolated(unsafe) static var statementYear: Int?
-
-    static func parseDate(_ s: String) -> Date? {
+    static func parseDate(_ s: String, statementYear: Int?) -> Date? {
         let currentYear = Calendar.current.component(.year, from: Date())
         let yearToUse = statementYear ?? currentYear
 
