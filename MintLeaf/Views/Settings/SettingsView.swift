@@ -17,9 +17,7 @@ struct SettingsView: View {
     @State private var editingCategory: Category?
     @State private var categoryToDelete: Category?
     @State private var showingResetConfirmation = false
-    @State private var showingExporter = false
     @State private var showingSampleDataConfirmation = false
-    @State private var csvContent = ""
     @State private var statusMessage = ""
     @State private var categorySearch = ""
     @State private var categoryFilter: CategoryFilter = .all
@@ -190,12 +188,6 @@ struct SettingsView: View {
         } message: {
             Text("This will add sample accounts, transactions, budgets and scheduled items. Your existing data will not be affected.")
         }
-        .fileExporter(
-            isPresented: $showingExporter,
-            document: CSVDocument(content: csvContent),
-            contentType: .commaSeparatedText,
-            defaultFilename: "MintLeaf-Export-\(exportDateString).csv"
-        ) { _ in }
     }
 
     private var generalTab: some View {
@@ -649,21 +641,18 @@ struct SettingsView: View {
                 }
             }
         }
-
+        
         Section("Data") {
-            Button("Export All Data as CSV") {
-                csvContent = buildCSVExport()
-                showingExporter = true
-            }
             Button("Load Sample Data") {
                 showingSampleDataConfirmation = true
             }
             .disabled(hasSampleData)
+
             Button("Reset All Data", role: .destructive) {
                 showingResetConfirmation = true
             }
         }
-
+        
         Section("About") {
             VStack(spacing: 8) {
                 Image(systemName: "leaf.fill")
@@ -1036,39 +1025,6 @@ struct SettingsView: View {
         }
     }
 
-    private var exportDateString: String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date())
-    }
-
-    private func buildCSVExport() -> String {
-        var lines = ["Date,Account,Payee,Amount,Category,Notes,Reconciled"]
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-
-        for account in accounts {
-            for txn in account.transactions.sorted(by: { $0.date < $1.date }) {
-                let date = dateFormatter.string(from: txn.date)
-                let acct = csvEscape(account.name)
-                let payee = csvEscape(txn.title)
-                let amount = "\(txn.amount)"
-                let category = csvEscape(txn.category?.name ?? "")
-                let notes = csvEscape(txn.notes)
-                let reconciled = txn.isReconciled ? "Yes" : "No"
-                lines.append("\(date),\(acct),\(payee),\(amount),\(category),\(notes),\(reconciled)")
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func csvEscape(_ s: String) -> String {
-        if s.contains(",") || s.contains("\"") || s.contains("\n") {
-            return "\"\(s.replacingOccurrences(of: "\"", with: "\"\""))\""
-        }
-        return s
-    }
-
     private func resetAllData() {
         do {
             // Fetch and delete each object individually — more reliable than batch delete with relationships
@@ -1127,23 +1083,6 @@ struct SettingsView: View {
         } catch {
             print("Reset failed: \(error)")
         }
-    }
-}
-
-struct CSVDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
-    var content: String
-
-    init(content: String) {
-        self.content = content
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        content = String(data: configuration.file.regularFileContents ?? Data(), encoding: .utf8) ?? ""
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: content.data(using: .utf8) ?? Data())
     }
 }
 
